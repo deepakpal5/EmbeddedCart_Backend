@@ -2,8 +2,6 @@ import express from "express";
 import pool from "../db.js";
 import { requireAuth, requireAdmin } from "../middleware/auth.js";
 import multer from "multer";
-import path from "path";
-import fs from "fs";
 
 const router = express.Router();
 
@@ -25,62 +23,15 @@ function slugifyText(str) {
     .replace(/^-+|-+$/g, "");
 }
 
-
-
-
-
-
-
-
-
-
-// Point this to the exact folder served as https://store.embedtechnolozix.com/images
-const UPLOAD_ROOT =
-  process.env.PUBLIC_ASSET_BASE_URL ||
-  path.resolve(process.cwd(), "public", "images");
-
-fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
-
-function sanitizeUploadCategory(rawCat) {
-  const cleaned = slugifyText(rawCat || "");
-  return cleaned || "products";
-}
-
-function ensureCategoryFolder(rawCat) {
-  const category = sanitizeUploadCategory(rawCat);
-  const targetDir = path.join(UPLOAD_ROOT, category);
-
-  if (!fs.existsSync(targetDir)) {
-    fs.mkdirSync(targetDir, { recursive: true });
-  }
-
-  return { category, targetDir };
-}
-
-const storage = multer.diskStorage({
-  destination: (req, _file, cb) => {
-    try {
-      const rawCategory = req.query?.category || req.body?.category || "";
-      const { targetDir } = ensureCategoryFolder(rawCategory);
-      console.log("Saving upload to folder:", targetDir);
-      cb(null, targetDir);
-    } catch (err) {
-      cb(err);
-    }
-  },
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || "").toLowerCase() || ".jpg";
-    const safeBase =
-      slugifyText(path.basename(file.originalname || "img", ext)) || "product";
-    cb(
-      null,
-      `${safeBase}-${Date.now()}-${Math.round(Math.random() * 1e4)}${ext}`
-    );
-  },
-});
+const HOSTINGER_UPLOAD_URL =
+  process.env.HOSTINGER_UPLOAD_URL ||
+  "https://store.embedtechnolozix.com/api/upload-image.php";
+const HOSTINGER_UPLOAD_SECRET =
+  process.env.HOSTINGER_UPLOAD_SECRET ||
+  "CHANGE_THIS_TO_A_STRONG_SECRET";
 
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (file.mimetype && file.mimetype.startsWith("image/")) {
@@ -90,8 +41,6 @@ const upload = multer({
     }
   },
 });
-
-
 
 async function queryWithRetry(sql, params = []) {
   try {
@@ -277,16 +226,6 @@ async function getOrderStatusColumn() {
 
 router.use(requireAuth, requireAdmin);
 
-
-
-
-
-
-
-
-
-
-
 router.post("/upload", upload.array("images", 10), async (req, res) => {
   try {
     const files = req.files || [];
@@ -294,29 +233,44 @@ router.post("/upload", upload.array("images", 10), async (req, res) => {
       return res.status(400).json({ message: "No image file uploaded." });
     }
 
-    const rawCategory = req.query?.category || req.body?.category || "";
-const { category, targetDir } = ensureCategoryFolder(rawCategory);
+    const rawCategory = req.query?.category || req.body?.category || "products";
+    const category = slugifyText(rawCategory) || "products";
 
-const baseUrl =
-  process.env.PUBLIC_ASSET_BASE_URL ||
-  `${req.protocol}://${req.get("host")}`;
+    const formData = new FormData();
+    formData.append("category", category);
 
-const urls = files.map(
-  (f) => `${baseUrl}/${category}/${f.filename}`
-);
+    for (const file of files) {
+      const blob = new Blob([file.buffer], {
+        type: file.mimetype || "application/octet-stream",
+      });
+      formData.append("images", blob, file.originalname || "image.jpg");
+    }
 
-return res.status(201).json({
-  category,
-  folder: targetDir,
-  urls,
-  url: urls[0],
-  message: `${urls.length} image(s) uploaded to ${category}.`,
-});
+    const response = await fetch(
+      `${HOSTINGER_UPLOAD_URL}?category=${encodeURIComponent(category)}`,
+      {
+        method: "POST",
+        headers: {
+          "x-upload-secret": HOSTINGER_UPLOAD_SECRET,
+        },
+        body: formData,
+      }
+    );
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return res.status(response.status).json({
+        message: data.message || "Failed to store image on Hostinger.",
+      });
+    }
+
+    return res.status(201).json(data);
   } catch (err) {
     console.error("Admin upload error:", err);
     return res.status(500).json({ message: err.message || "Upload failed." });
   }
 });
+
 // ==================== OVERVIEW STATS ====================
 router.get("/stats", async (req, res) => {
   try {
