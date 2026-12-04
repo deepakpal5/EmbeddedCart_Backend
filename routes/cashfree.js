@@ -66,32 +66,54 @@ function sanitizePhone(phone) {
 }
 
 async function finalizePaidOrder(conn, orderRow, paymentDetails = {}) {
-  if (orderRow.payment_status === "PAID") {
-    return;
-  }
-
-  const [items] = await conn.query(
-    "SELECT product_id, quantity FROM order_items WHERE order_id = ?",
+  // Lock the order row inside the active transaction to prevent race conditions
+  const [[lockedOrder]] = await conn.query(
+    `SELECT id, payment_status, stock_deducted
+     FROM orders
+     WHERE id = ?
+     FOR UPDATE`,
     [orderRow.id]
   );
 
-  for (const item of items) {
-    if (item.product_id) {
-      await conn.query(
-        `UPDATE products
-         SET stock_qty = GREATEST(stock_qty - ?, 0)
-         WHERE id = ?`,
-        [item.quantity, item.product_id]
-      );
+  if (!lockedOrder) {
+    return;
+  }
+
+  if (lockedOrder.payment_status === "PAID" && lockedOrder.stock_deducted) {
+    return;
+  }
+
+  if (!lockedOrder.stock_deducted) {
+    const [items] = await conn.query(
+      "SELECT product_id, quantity FROM order_items WHERE order_id = ?",
+      [lockedOrder.id]
+    );
+
+    for (const item of items) {
+      if (item.product_id) {
+        const qty = Math.max(1, Number(item.quantity || 0));
+        const [updated] = await conn.query(
+          `UPDATE products
+           SET stock_qty = stock_qty - ?,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND stock_qty >= ?`,
+          [qty, item.product_id, qty]
+        );
+
+        if (updated.affectedRows === 0) {
+          throw new Error(`Insufficient stock_qty for product_id ${item.product_id}`);
+        }
+      }
     }
   }
 
   await conn.query(
     `UPDATE orders
      SET payment_status = 'PAID',
-         order_status = CASE WHEN order_status = 'PENDING' THEN 'CONFIRMED' ELSE order_status END
+         order_status = CASE WHEN order_status = 'PENDING' THEN 'CONFIRMED' ELSE order_status END,
+         stock_deducted = 1
      WHERE id = ?`,
-    [orderRow.id]
+    [lockedOrder.id]
   );
 
   await conn.query(
@@ -110,7 +132,7 @@ async function finalizePaidOrder(conn, orderRow, paymentDetails = {}) {
       paymentDetails.gateway_response
         ? JSON.stringify(paymentDetails.gateway_response)
         : null,
-      orderRow.id,
+      lockedOrder.id,
     ]
   );
 }

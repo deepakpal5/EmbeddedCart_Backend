@@ -36,7 +36,7 @@ function slugifyText(str) {
 
 // Point this to the exact folder served as https://store.embedtechnolozix.com/images
 const UPLOAD_ROOT =
-  process.env.UPLOAD_IMAGES_DIR ||
+  process.env.PUBLIC_ASSET_BASE_URL ||
   path.resolve(process.cwd(), "public", "images");
 
 fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
